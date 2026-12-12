@@ -4,6 +4,15 @@ All notable changes to this plugin will be documented in this file.
 
 ---
 
+## Version 2.0.11-64bit
+
+### Fixed
+
+- **Library synchronization:** An unavailable DRM-free content detail no longer aborts the entire library import after Humble's migration notice disappears. Available entries continue to import, and previously imported games are retained while download details remain unavailable.
+- **Game details:** Corrected reading of Humble's embedded page data so valid game details are no longer discarded as unavailable.
+
+---
+
 ## Version 2.0.10-64bit
 
 ### Added

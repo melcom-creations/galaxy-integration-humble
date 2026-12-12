@@ -123,16 +123,19 @@ def is_session_cookie(name):
 def flight_models(document):
     """Extract JSON model records without evaluating scripts from the website."""
     streams = []
-    for match in re.finditer(r'self\.__next_f\.push\((\[1,.*?\])\)', document):
+    decoder = json.JSONDecoder()
+    for match in re.finditer(r'self\.__next_f\.push\(\s*', document):
         try:
-            streams.append(json.loads(match.group(1))[1])
-        except (ValueError, IndexError, TypeError):
+            record, _ = decoder.raw_decode(document, match.end())
+        except ValueError:
             continue
+        if isinstance(record, list) and len(record) >= 2 and record[0] == 1 and isinstance(record[1], str):
+            streams.append(record[1])
     stream = "".join(streams) if streams else document
     result = {}
     for match in re.finditer(r'(?:^|\n)([0-9a-f]+):', stream):
         try:
-            value, _ = json.JSONDecoder().raw_decode(stream[match.end():])
+            value, _ = decoder.raw_decode(stream, match.end())
         except ValueError:
             continue
         result[match.group(1)] = value
@@ -490,6 +493,7 @@ async def library_orders(client, previous):
             parent = row["id"]
         groups.setdefault(parent, []).append(row)
     semaphore = asyncio.Semaphore(4)
+    unavailable_downloads = set()
 
     async def convert(parent, items):
         keys = [key for row in items if isinstance(row.get("entitlements"), dict)
@@ -511,9 +515,11 @@ async def library_orders(client, previous):
                         try:
                             content = await client.product_details(parent, row["id"])
                         except UnknownBackendResponse:
-                            if not client.migration_incomplete:
-                                raise
-                            logging.getLogger(__name__).debug("Humble has no available download details for %s", row.get("contentId"))
+                            unavailable_downloads.add(row["id"])
+                            logging.getLogger(__name__).warning(
+                                "Humble download details unavailable for %r (content_id=%r, item_id=%r); "
+                                "continuing the import and retaining cached games",
+                                row.get("title"), row.get("contentId"), row["id"])
                             continue
                         details["entitlements"]["downloads"].extend(content.get("entitlements", {}).get("downloads", []))
         order = {"product": {"machine_name": "humble_" + parent + "_gamebundle",
@@ -545,8 +551,8 @@ async def library_orders(client, previous):
 
     converted = await asyncio.gather(*(convert(parent, items) for parent, items in groups.items()))
     result = {parent: order for entry in converted if entry is not None for parent, order in [entry]}
-    # Keep already verified titles while Humble is still migrating historical purchases.
-    if client.migration_incomplete:
+    # An incomplete refresh cannot confirm that previously verified games were removed.
+    if client.migration_incomplete or unavailable_downloads:
         for key, prior in previous.items():
             if key not in result:
                 result[key] = prior
@@ -556,7 +562,9 @@ async def library_orders(client, previous):
             current['subproducts'].extend(game for game in prior.get('subproducts', []) if game.get('machine_name') not in known_subproducts)
             known_keys = {game['machine_name'] for game in current['tpkd_dict']['all_tpks']}
             current['tpkd_dict']['all_tpks'].extend(game for game in prior.get('tpkd_dict', {}).get('all_tpks', []) if game.get('machine_name') not in known_keys)
-    logging.getLogger(__name__).info("Prepared %d Humble order groups; migration incomplete=%s", len(result), client.migration_incomplete)
+    logging.getLogger(__name__).info(
+        "Prepared %d Humble order groups; migration incomplete=%s; unavailable download details=%d",
+        len(result), client.migration_incomplete, len(unavailable_downloads))
     return result
 
 
